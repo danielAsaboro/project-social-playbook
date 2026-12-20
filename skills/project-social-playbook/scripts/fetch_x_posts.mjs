@@ -2,12 +2,12 @@
 // Tiered X/Twitter post fetcher. Degrades gracefully.
 //
 // Usage:
-//   node fetch_x_posts.mjs <handle> [--count 50]
+//   node fetch_x_posts.mjs <handle> [--count 50] [--blipbird]
 //
 // Writes JSON to stdout:
 //   { source, handle, count, posts: [{text, createdAt?, url?, ...}], note? }
 //
-// Sources tried in order:
+// Without --blipbird, sources are tried in order:
 //   1. twitterapi.io        (if TWITTERAPI_IO_KEY set)
 //   2. RapidAPI twitter-api45 (if RAPIDAPI_KEY set)
 //   3. Jina reader proxy    (best-effort, zero key; often partial)
@@ -30,8 +30,18 @@ const TWITTERAPI_IO_KEY = process.env.TWITTERAPI_IO_KEY;
 const RAPIDAPI_KEY = process.env.RAPIDAPI_KEY;
 
 async function main() {
+  if (args.includes("--blipbird")) {
+    const key = process.env.BLIPBIRD_API_KEY?.trim();
+    const limit = countArg === -1 ? 50 : Number(args[countArg + 1]);
+    const failed = (note) => emit({ ok: false, source: "blipbird", handle, count: 0, posts: [], note });
+    if (!key) return failed("Set BLIPBIRD_API_KEY for --blipbird");
+    if (!Number.isSafeInteger(limit) || limit < 1) return failed("Expected a positive --count");
+    const res = await tryTimeline(handle, limit, key);
+    return res.ok ? emit(res) : failed(res.note);
+  }
+
   if (TWITTERAPI_IO_KEY) {
-    const res = await tryTwitterApiIo(handle, count);
+    const res = await tryTimeline(handle, count);
     if (res.ok) return emit(res);
   }
 
@@ -65,21 +75,29 @@ function emit(res) {
   );
 }
 
-async function tryTwitterApiIo(handle, count) {
-  const url = `https://api.twitterapi.io/twitter/user/last_tweets?userName=${encodeURIComponent(handle)}&count=${count}`;
+async function tryTimeline(handle, count, blipbirdKey) {
+  const source = blipbirdKey ? "blipbird" : "twitterapi.io";
+  const origin = blipbirdKey ? "https://api.blipbird.com" : "https://api.twitterapi.io";
+  const url = new URL("/twitter/user/last_tweets", origin);
+  url.searchParams.set("userName", handle);
+  if (!blipbirdKey) url.searchParams.set("count", count);
   try {
     const r = await fetch(url, {
-      headers: { "x-api-key": TWITTERAPI_IO_KEY },
+      headers: { "x-api-key": blipbirdKey || TWITTERAPI_IO_KEY },
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
     });
-    if (!r.ok) return { ok: false, source: "twitterapi.io", note: `HTTP ${r.status}` };
+    if (!r.ok) return { ok: false, source, note: `HTTP ${r.status}` };
     const data = await r.json();
-    const tweets = data.tweets || data.data?.tweets || [];
+    if (data.status === "error") return { ok: false, source, note: "timeline unavailable" };
+    const page = data.tweets ?? data.data?.tweets;
+    const tweets = blipbirdKey && Array.isArray(page) ? page.slice(0, count) : page;
     if (!Array.isArray(tweets) || tweets.length === 0) {
-      return { ok: false, source: "twitterapi.io", note: "empty response" };
+      return { ok: false, source, note: "empty response" };
     }
     return {
       ok: true,
-      source: "twitterapi.io",
+      source,
       handle,
       count: tweets.length,
       posts: tweets.map((t) => ({
@@ -92,8 +110,8 @@ async function tryTwitterApiIo(handle, count) {
         isReply: t.isReply ?? !!t.inReplyToStatusId ?? null,
       })),
     };
-  } catch (err) {
-    return { ok: false, source: "twitterapi.io", note: `error: ${err.message}` };
+  } catch {
+    return { ok: false, source, note: "timeline request failed" };
   }
 }
 
@@ -183,7 +201,8 @@ async function tryJinaReader(handle, count) {
 
 function printUsage() {
   process.stderr.write(
-    "Usage: node fetch_x_posts.mjs <handle> [--count N]\n" +
+    "Usage: node fetch_x_posts.mjs <handle> [--count N] [--blipbird]\n" +
+      "--blipbird: one paid page with BLIPBIRD_API_KEY, no fallback.\n" +
       "Env: TWITTERAPI_IO_KEY (preferred), RAPIDAPI_KEY (fallback)\n" +
       "If no key is set, falls back to Jina reader proxy, then paste-mode signal.\n",
   );
