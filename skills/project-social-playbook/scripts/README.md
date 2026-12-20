@@ -10,6 +10,11 @@ Fetches recent posts from a project X handle.
 node fetch_x_posts.mjs <handle> [--count 50]
 ```
 
+For a single paid timeline page, set `BLIPBIRD_API_KEY` and run
+`node fetch_x_posts.mjs someproject --blipbird --count 10`. The page is billed
+before local truncation. This mode does not follow cursors or try other services on
+failure. Omit the flag to use the original chain. The separate MCP server is unchanged.
+
 The skill uses this for project-account grounding: cadence, proof density, and whether the account sounds too generic.
 
 ## `web_search.mjs`
